@@ -1,0 +1,125 @@
+name: A51 source build and validation
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/a51-source-build.yml'
+      - 'platform/**'
+      - 'patches/current-xnu.patch'
+      - 'manifests/current-sources.json'
+      - 'scripts/**'
+permissions:
+  contents: read
+jobs:
+  host-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang-18
+      - run: python3 scripts/public-smoke.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: A51-host-test-results
+          path: validation/local/
+          if-no-files-found: warn
+  open-loader:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang-18 lld-18
+      - name: Compile placeholder loader (NOT for iOS)
+        run: |
+          mkdir -p "$RUNNER_TEMP/toolbin"
+          ln -s "$(command -v clang-18)" "$RUNNER_TEMP/toolbin/clang"
+          ln -s "$(command -v lld-link-18)" "$RUNNER_TEMP/toolbin/lld-link"
+          export PATH="$RUNNER_TEMP/toolbin:$PATH"
+          make -C platform loader-open
+          mkdir -p out
+          cp platform/xnuloader/loader.efi out/loader-open.efi
+          printf '%s\n' 'Placeholder identity. QEMU research only. Not a phone boot image.' > out/README.txt
+          (cd out && sha256sum loader-open.efi > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: A51-open-loader-NOT-FLASHABLE
+          path: out/
+          if-no-files-found: error
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      THEOS: ${{ runner.temp }}/theos
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang-18 lld-18 llvm-18 flex bison m4 autoconf automake libtool pkg-config libtinfo6 libssl-dev zlib1g-dev xz-utils python3 rsync
+          mkdir -p "$RUNNER_TEMP/toolbin"
+          ln -s "$(command -v clang-18)" "$RUNNER_TEMP/toolbin/clang"
+          ln -s "$(command -v clang++-18)" "$RUNNER_TEMP/toolbin/clang++"
+          echo "$RUNNER_TEMP/toolbin" >> "$GITHUB_PATH"
+      - name: Fetch and verify exact R1 XNU patch
+        run: |
+          git init platform/xnu-src/xnu-8796.121.2
+          git -C platform/xnu-src/xnu-8796.121.2 fetch --depth 1 https://github.com/apple-oss-distributions/xnu.git c54f35ca767986246321eb901baf8f5ff7923f6a
+          git -C platform/xnu-src/xnu-8796.121.2 checkout --detach FETCH_HEAD
+          python3 - <<'PY'
+          import hashlib,json,pathlib,subprocess
+          root=pathlib.Path.cwd()
+          tree=root/'platform/xnu-src/xnu-8796.121.2'
+          entries=json.loads((root/'manifests/current-sources.json').read_text())['native_patch_files']
+          def verify(stage):
+              for item in entries:
+                  p=tree/item['path']
+                  expected=item.get(stage)
+                  if expected is None:
+                      if p.exists(): raise RuntimeError(f'{stage}: unexpected {p}')
+                  else:
+                      raw=p.read_bytes()
+                      if len(raw)!=expected['bytes'] or hashlib.sha256(raw).hexdigest()!=expected['sha256']:
+                          raise RuntimeError(f'{stage}: hash mismatch {p}')
+          verify('before')
+          patch=str(root/'patches/current-xnu.patch')
+          subprocess.run(['git','apply','--check',patch],cwd=tree,check=True)
+          subprocess.run(['git','apply','--whitespace=nowarn',patch],cwd=tree,check=True)
+          verify('after')
+          print(f'Verified {len(entries)} patch files before and after')
+          PY
+      - name: Install public build toolchain
+        run: |
+          mkdir -p "$THEOS/toolchain" "$THEOS/sdks"
+          curl --fail --location --retry 3 https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz -o "$RUNNER_TEMP/toolchain.tar.xz"
+          tar -xJf "$RUNNER_TEMP/toolchain.tar.xz" -C "$THEOS/toolchain"
+          test -x "$THEOS/toolchain/linux/iphone/bin/ld"
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$RUNNER_TEMP/theos-sdks"
+          git -C "$RUNNER_TEMP/theos-sdks" sparse-checkout set iPhoneOS16.5.sdk
+          git -C "$RUNNER_TEMP/theos-sdks" rev-parse HEAD
+          cp -a "$RUNNER_TEMP/theos-sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/"
+      - name: Configure and compile A51 XNU
+        run: |
+          cd platform
+          make a51_defconfig
+          bash xnu-deps/setup.sh
+          make kernel JOBS=4
+          test -s hakios-kernel
+          mkdir -p ../out-kernel
+          cp hakios-kernel ../out-kernel/
+          printf '%s\n' 'Experimental kernel, not a flashable boot image; no hardware validation.' > ../out-kernel/README.txt
+          (cd ../out-kernel && sha256sum hakios-kernel > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: A51-XNU-kernel-NOT-FLASHABLE
+          path: out-kernel/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: A51-kernel-build-logs
+          path: |
+            platform/xnu-build.log
+            platform/xnu-deps/*.log
+          if-no-files-found: warn
