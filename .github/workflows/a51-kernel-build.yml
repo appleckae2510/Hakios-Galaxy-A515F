@@ -26,6 +26,17 @@ jobs:
           git -C platform/xnu-src/xnu-8796.121.2 checkout --detach FETCH_HEAD
           git -C platform/xnu-src/xnu-8796.121.2 apply --check "$PWD/patches/current-xnu.patch"
           git -C platform/xnu-src/xnu-8796.121.2 apply "$PWD/patches/current-xnu.patch"
+      - name: Fix legacy host config types
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("platform/xnu-src/xnu-8796.121.2/SETUP/config/config.h")
+          s = p.read_text()
+          s, count = re.subn(r"\bu_char\b", "unsigned char", s)
+          assert count >= 2, count
+          p.write_text(s)
+          PY
       - name: Configure and compile
         working-directory: platform
         run: |
