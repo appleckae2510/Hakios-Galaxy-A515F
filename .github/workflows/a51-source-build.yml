@@ -49,8 +49,6 @@ jobs:
   kernel:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    env:
-      THEOS: ${{ runner.temp }}/theos
     steps:
       - uses: actions/checkout@v4
       - name: Install host tools
@@ -61,6 +59,7 @@ jobs:
           ln -s "$(command -v clang-18)" "$RUNNER_TEMP/toolbin/clang"
           ln -s "$(command -v clang++-18)" "$RUNNER_TEMP/toolbin/clang++"
           echo "$RUNNER_TEMP/toolbin" >> "$GITHUB_PATH"
+          echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
       - name: Fetch and verify exact R1 XNU patch
         run: |
           git init platform/xnu-src/xnu-8796.121.2
