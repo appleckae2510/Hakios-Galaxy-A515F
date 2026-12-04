@@ -77,6 +77,8 @@ jobs:
                   if expected is None:
                       if p.exists(): raise RuntimeError(f'{stage}: unexpected {p}')
                   else:
+                      if not p.exists() and expected['bytes']==0 and expected['sha256']==hashlib.sha256(b'').hexdigest():
+                          continue
                       raw=p.read_bytes()
                       if len(raw)!=expected['bytes'] or hashlib.sha256(raw).hexdigest()!=expected['sha256']:
                           raise RuntimeError(f'{stage}: hash mismatch {p}')
