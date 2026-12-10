@@ -16,12 +16,13 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang-18 lld-18 llvm-18 flex bison m4 autoconf automake libtool pkg-config libtinfo6 libssl-dev zlib1g-dev uuid-dev libbsd-dev libncurses-dev xz-utils python3 python3-venv python3-fonttools 7zip rsync curl openssl meson ninja-build
+          sudo apt-get install -y build-essential clang-18 lld-18 llvm-18 flex bison m4 autoconf automake libtool pkg-config libtinfo6 libssl-dev zlib1g-dev uuid-dev libbsd-dev libncurses-dev xz-utils python3 python3-venv python3-fonttools 7zip rsync curl openssl meson ninja-build python3-mako python3-yaml python3-packaging llvm-dev patch gettext
           mkdir -p "$RUNNER_TEMP/toolbin"
           ln -s "$(command -v clang-18)" "$RUNNER_TEMP/toolbin/clang"
           ln -s "$(command -v clang++-18)" "$RUNNER_TEMP/toolbin/clang++"
           ln -s "$(command -v lld-link-18)" "$RUNNER_TEMP/toolbin/lld-link"
           ln -s "$(command -v 7zz || command -v 7z)" "$RUNNER_TEMP/toolbin/7z"
+          for t in llvm-ar llvm-ranlib llvm-strip llvm-nm; do ln -s "$(command -v "$t-18")" "$RUNNER_TEMP/toolbin/$t"; done
           echo "$RUNNER_TEMP/toolbin" >> "$GITHUB_PATH"
           echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
           df -h .
@@ -52,7 +53,17 @@ jobs:
           printf '%s\n' '/redwood/bin/hello_dyn started by launchd' > userland/rc.jobs.a51-candidate
           # A new experimental root, not the original retained R1 root.
           # Keep the first candidate conservative: no optional audio/GPU overclock.
-          QUIET=1 GL=1 DRIVERS=softpipe CRYPTEXES=flash FLASHBOOT=1 REST=1 RC_JOBS=rc.jobs.a51-candidate bash userland/build.sh
+          # Mesa hides its configure and compiler output in log files.
+          # Use a separate traced invocation so the first real failure is visible.
+          if ! DRIVERS=softpipe bash -x tools/mk-mesa.sh > "$RUNNER_TEMP/mesa-build.log" 2>&1; then
+            tail -100 "$RUNNER_TEMP/mesa-build.log"
+            for log in xnu-deps/build/mesa/meson-setup.log xnu-deps/build/mesa/build-*/meson-logs/meson-log.txt xnu-deps/build/mesa/ninja.log; do
+              if [ -f "$log" ]; then echo "=== $log ==="; tail -100 "$log"; fi
+            done
+            exit 1
+          fi
+          tail -30 "$RUNNER_TEMP/mesa-build.log"
+          GL=1 DRIVERS=softpipe CRYPTEXES=flash FLASHBOOT=1 REST=1 RC_JOBS=rc.jobs.a51-candidate bash userland/build.sh
           test -s userland/root.apfs
           test -s userland/flashboot.apfs
       - name: Verify and encrypt actual binary components
