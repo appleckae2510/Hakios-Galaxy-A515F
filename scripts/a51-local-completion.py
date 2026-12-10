@@ -51,6 +51,17 @@ def prepare_uefi(a):
             require(folder.exists(), "Missing dependency: " + rel)
             actual = subprocess.check_output(["git","-C",str(folder),"rev-parse","HEAD"],text=True).strip()
             require(actual == dep["commit"], "Dependency pin mismatch: " + rel)
+    # Reconstruct the HakiOS boot manager and XNUP-aware BootShim, not plain Silicium.
+    with tempfile.TemporaryDirectory() as tmp:
+        uefi = Path(tmp)/"hakios-uefi"
+        run("git","init",uefi)
+        run("git","fetch","--depth","1","https://github.com/speedyg2200/hakios-uefi.git","26fe9a2844e0c2c852dca79cb173091744ba8aae",cwd=uefi)
+        run("git","checkout","--detach","FETCH_HEAD",cwd=uefi)
+        require((uefi/"BASE").read_text().strip()==MU_COMMIT,"HakiOS UEFI base mismatch")
+        run("git","apply","--check",uefi/"hakios.patch",cwd=mu)
+        run("git","apply","--whitespace=nowarn",uefi/"hakios.patch",cwd=mu)
+        shutil.copytree(uefi/"files",mu,dirs_exist_ok=True)
+        run(sys.executable,uefi/"branding/banner.py",mu/"Silicon/Silicium/SiliciumPkg/Include/Resources")
     shutil.copytree(P / "devices/a51/uefi/files", mu, dirs_exist_ok=True)
     if a.experimental_overlay:
         shutil.copytree(ROOT / "port/current-uefi/Mu-Silicium", mu, dirs_exist_ok=True)
