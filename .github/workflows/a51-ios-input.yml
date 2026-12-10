@@ -1,0 +1,60 @@
+name: A51 iOS 16.5 input and identity build
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/a51-ios-input.yml'
+      - 'scripts/a51-download-ipsw.sh'
+permissions:
+  contents: read
+jobs:
+  identity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 build-essential curl
+          mkdir -p "$RUNNER_TEMP/toolbin"
+          ln -s "$(command -v clang-18)" "$RUNNER_TEMP/toolbin/clang"
+          ln -s "$(command -v lld-link-18)" "$RUNNER_TEMP/toolbin/lld-link"
+          echo "$RUNNER_TEMP/toolbin" >> "$GITHUB_PATH"
+      - name: Download original IPSW from Apple and verify
+        run: |
+          df -h "$RUNNER_TEMP"
+          bash scripts/a51-download-ipsw.sh "$RUNNER_TEMP/iphone-x-16.5.ipsw"
+      - name: Verify required runtime members
+        run: |
+          python3 - "$RUNNER_TEMP/iphone-x-16.5.ipsw" <<'PY'
+          import sys,zipfile,plistlib
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              m=plistlib.loads(z.read('BuildManifest.plist'))
+              assert m['ProductBuildVersion']=='20F66'
+              assert m['ProductVersion']=='16.5'
+              assert {'iPhone10,3','iPhone10,6'} <= set(m['SupportedProductTypes'])
+              for name in ['096-04088-077.dmg','096-04666-078.dmg','096-03536-083.dmg','Firmware/all_flash/DeviceTree.d22ap.im4p']:
+                  info=z.getinfo(name)
+                  assert info.file_size>0
+                  print(name,info.file_size)
+          PY
+      - name: Compile real iOS identity loader
+        run: |
+          cd platform
+          unset PLACEHOLDER
+          bash xnuloader/mkidentity.sh "$RUNNER_TEMP/iphone-x-16.5.ipsw"
+          bash xnuloader/build.sh
+          test -s xnuloader/loader.efi
+          file xnuloader/loader.efi
+          mkdir -p ../identity-receipt
+          sha256sum xnuloader/loader.efi > ../identity-receipt/loader.sha256
+          printf '%s\n' 'Original IPSW verified; real-identity loader compiled. No physical boot test.' > ../identity-receipt/README.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: A51-iOS-identity-build-receipt
+          path: identity-receipt/
+          if-no-files-found: error
+      - name: Remove local proprietary inputs
+        if: always()
+        run: rm -f "$RUNNER_TEMP/iphone-x-16.5.ipsw" "$RUNNER_TEMP/iphone-x-16.5.ipsw.part" platform/xnuloader/identity.h platform/xnuloader/loader.efi
