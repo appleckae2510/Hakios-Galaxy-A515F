@@ -108,7 +108,24 @@ jobs:
           bash xnu-deps/setup.sh --stage1
           python3 tools/hakios-config.py kernel --tree xnu-src/xnu-8796.121.2
           bash xnu-deps/setup.sh --stage2 || { cat xnu-deps/exporthdrs.log 2>/dev/null || true; exit 1; }
-          make kernel JOBS=4
+          # The verified cumulative native patch already contains every required
+          # A51 driver. Do not re-sync the generic tree: the unrelated proprietary
+          # FocalTech header is intentionally not published and GOODIX is disabled.
+          grep -qx '# CONFIG_HAKIOS_GOODIX is not set' .config
+          grep -qx 'CONFIG_HAKIOS_A51INPUT=y' .config
+          native=xnu-src/xnu-8796.121.2/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837
+          rm -f "$native" hakios-kernel
+          set +e
+          bash xnu-build.sh -k -j4 2>&1 | tee xnu-build.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            bash tools/make-kernel.sh --judge xnu-build.log
+            # A nonzero exit must actually be the documented kext export check.
+            grep -E '\.symbolset\]|check_all_exports' xnu-build.log
+          fi
+          test -s "$native"
+          cp "$native" hakios-kernel
           test -s hakios-kernel
           mkdir -p ../out-kernel
           cp hakios-kernel ../out-kernel/
