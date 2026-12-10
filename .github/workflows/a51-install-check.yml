@@ -1,0 +1,20 @@
+name: A51 installer offline checks
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/a51-install.py'
+      - 'scripts/test-a51-install.py'
+      - 'scripts/a51-build-local.py'
+      - '.github/workflows/a51-install-check.yml'
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m py_compile scripts/a51-install.py scripts/a51-build-local.py scripts/test-a51-install.py
+      - run: python3 scripts/test-a51-install.py
+      - run: python3 scripts/a51-install.py --help && python3 scripts/a51-build-local.py --help
+      - run: bash -n scripts/a51-build-uefi.sh
