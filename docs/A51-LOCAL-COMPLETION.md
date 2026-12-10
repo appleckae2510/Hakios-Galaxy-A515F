@@ -28,3 +28,15 @@ powershell -NoProfile -File scripts/a51-windows-preflight.ps1 -Adb C:\platform-t
 ```
 
 The preflight is intentionally not a flashing installer: hardware validation and device-specific GPT/system-install procedures remain necessary. Original stock firmware and a complete backup are required. No image is claimed flash-ready.
+
+## Guarded Windows installer (experimental)
+
+The Python 3.11+ installer works with Windows adb.exe. It starts read-only, checks the local bundle and the actual phone's GPT and partition geometry, and refuses a missing or ambiguous darwin partition.
+
+```powershell
+python scripts/a51-install.py --adb C:\platform-tools\adb.exe --bundle C:\a51-candidate
+```
+
+Only after reviewing the preflight, backing up Android and accepting the untested boot risk, use the explicit --install flag and a new --backup-dir. If the existing darwin system region does not already match, a separate explicit --write-system option is required. The installer asks for typed confirmation, backs up the old boot and the system region if it will be changed, verifies all writes and leaves the device in TWRP. There is no automatic repartition, formatting, reboot, recovery/DTBO modification or claimed hardware compatibility. If anything fails, stop and retain the backups. Do not copy the original author's GPT or write to a disk node.
+
+This installer is source code, not a tested executable/APK. The CI checks are offline only; ADB streaming and actual hardware installation remain unverified.
