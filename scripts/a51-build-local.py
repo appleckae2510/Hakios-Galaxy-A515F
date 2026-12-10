@@ -88,7 +88,10 @@ def main():
         src=P/'sysimage'/name
         run(sys.executable,'sysimage/ipsw-member.py',ipsw,name,src)
         raw=out/(name+'.apfs')
-        run(sys.executable,'tools/apfs/dmg.py','extract',src,raw)
+        with src.open('rb') as stream:
+            stream.seek(32); already_raw=stream.read(4)==b'NXSB'
+        if already_raw: shutil.copy2(src,raw)
+        else: run(sys.executable,'tools/apfs/dmg.py','extract',src,raw)
         apfs(raw); parts.append(raw)
     require(parts[0].stat().st_size==5628755968,'Unexpected root filesystem size.')
     require(sum(p.stat().st_size for p in parts)==SYSTEM_SIZE,'Unexpected total system-region size; do not install.')
