@@ -34,7 +34,7 @@ def gpt_entries(raw,meta):
         a,b=struct.unpack_from('<QQ',e,32)
         name=e[56:128].decode('utf-16-le').split('\0',1)[0].casefold()
         need(first<=a<=b<=last,'GPT partition out of usable range')
-        entries.append((name,a,b,str(uuid.UUID(bytes_le=e[:16])),i+1))
+        entries.append((name,a,b,str(uuid.UUID(bytes_le=bytes(e[:16]))),i+1))
     order=sorted(entries,key=lambda x:x[1])
     need(all(a[2]<b[1] for a,b in zip(order,order[1:])),'Overlapping GPT partitions')
     return entries
