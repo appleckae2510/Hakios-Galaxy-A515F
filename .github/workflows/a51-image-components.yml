@@ -1,0 +1,131 @@
+name: A51 final image components
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/a51-image-components.yml'
+permissions:
+  contents: read
+jobs:
+  uefi-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang llvm lld uuid-dev nasm gcc-aarch64-linux-gnu python3-venv mono-devel gettext libssl-dev openssl
+      - name: Compile UEFI and exact A51 BootShim
+        run: |
+          bash scripts/a51-build-uefi.sh
+          cd platform/Mu-Silicium
+          make -C BootShim REQUIRES_KERNEL_HEADER=1 FD_BASE=0xa0000000 FD_SIZE=0x200000 'CFLAGS=--target=aarch64-linux-gnu -DPAYLOAD_BASE=0xc1000000'
+          mkdir -p ../../uefi-parts
+          cp BootShim/BootShim.bin Build/a51Pkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd ../../uefi-parts/
+          cp Resources/ramdisk ../../uefi-parts/uefi-ramdisk
+          cd ../..
+          (cd uefi-parts && sha256sum BootShim.bin SILICIUM_UEFI.fd uefi-ramdisk > SHA256SUMS)
+          python3 - <<'PY'
+          import pathlib,struct
+          b=pathlib.Path('uefi-parts/BootShim.bin').read_bytes()
+          assert len(b)%16==0 and b[56:60]==b'ARM\x64'
+          assert struct.unpack_from('<QQ',b,8)==(0xa0000000,0x200000)
+          assert pathlib.Path('uefi-parts/SILICIUM_UEFI.fd').stat().st_size==2097152
+          PY
+          tar -czf "$RUNNER_TEMP/uefi-parts.tgz" -C uefi-parts .
+          mkdir -p encrypted
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$RUNNER_TEMP/uefi-parts.tgz" -out encrypted/a51-uefi.cms scripts/a51-build-recipient.pem
+      - uses: actions/upload-artifact@v4
+        with:
+          name: A51-encrypted-UEFI-components
+          path: encrypted/a51-uefi.cms
+          retention-days: 7
+          if-no-files-found: error
+  userland-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang-18 lld-18 llvm-18 flex bison m4 autoconf automake libtool pkg-config libtinfo6 libssl-dev zlib1g-dev uuid-dev libbsd-dev libncurses-dev xz-utils python3 python3-venv python3-fonttools 7zip rsync curl openssl meson ninja-build
+          mkdir -p "$RUNNER_TEMP/toolbin"
+          ln -s "$(command -v clang-18)" "$RUNNER_TEMP/toolbin/clang"
+          ln -s "$(command -v clang++-18)" "$RUNNER_TEMP/toolbin/clang++"
+          ln -s "$(command -v lld-link-18)" "$RUNNER_TEMP/toolbin/lld-link"
+          ln -s "$(command -v 7zz || command -v 7z)" "$RUNNER_TEMP/toolbin/7z"
+          echo "$RUNNER_TEMP/toolbin" >> "$GITHUB_PATH"
+          echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
+          df -h .
+      - name: Recover exact tested toolchain
+        run: |
+          mkdir -p "$THEOS/toolchain" "$THEOS/sdks"
+          curl -fL --retry 3 https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz -o "$RUNNER_TEMP/toolchain.tar.xz"
+          tar -xJf "$RUNNER_TEMP/toolchain.tar.xz" -C "$THEOS/toolchain"
+          rm "$RUNNER_TEMP/toolchain.tar.xz"
+          test -x "$THEOS/toolchain/linux/iphone/bin/ld"
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$RUNNER_TEMP/theos-sdks"
+          git -C "$RUNNER_TEMP/theos-sdks" sparse-checkout set iPhoneOS16.5.sdk
+          cp -a "$RUNNER_TEMP/theos-sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/"
+          rm -rf "$RUNNER_TEMP/theos-sdks"
+          cd platform
+          bash xnu-deps/setup.sh --stage1
+      - name: Download iOS and compile identity loader
+        run: |
+          bash scripts/a51-download-ipsw.sh "$RUNNER_TEMP/iphone-x-16.5.ipsw"
+          cd platform
+          unset PLACEHOLDER
+          bash xnuloader/mkidentity.sh "$RUNNER_TEMP/iphone-x-16.5.ipsw"
+          bash xnuloader/build.sh
+      - name: Extract iOS userland and build flash-root ramdisks
+        run: |
+          cd platform
+          bash sysimage/unpack.sh "$RUNNER_TEMP/iphone-x-16.5.ipsw"
+          printf '%s\n' '/redwood/bin/hello_dyn started by launchd' > userland/rc.jobs.a51-candidate
+          # A new experimental root, not the original retained R1 root.
+          # Keep the first candidate conservative: no optional audio/GPU overclock.
+          QUIET=1 GL=1 DRIVERS=softpipe CRYPTEXES=flash FLASHBOOT=1 REST=1 RC_JOBS=rc.jobs.a51-candidate bash userland/build.sh
+          test -s userland/root.apfs
+          test -s userland/flashboot.apfs
+      - name: Verify and encrypt actual binary components
+        run: |
+          mkdir -p userland-parts encrypted
+          cp platform/xnuloader/loader.efi platform/userland/root.apfs platform/userland/flashboot.apfs userland-parts/
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('userland-parts')
+          for n in ('root.apfs','flashboot.apfs'):
+              f=p/n
+              with f.open('rb') as s:
+                  s.seek(32); assert s.read(4)==b'NXSB',n
+              assert f.stat().st_size%4096==0,n
+              print(n,f.stat().st_size)
+          assert sum((p/n).stat().st_size for n in ('root.apfs','flashboot.apfs','loader.efi'))+15108040+4096 < 0x04000000-0x1000
+          PY
+          (cd userland-parts && sha256sum loader.efi root.apfs flashboot.apfs > SHA256SUMS)
+          tar -czf "$RUNNER_TEMP/userland-parts.tgz" -C userland-parts .
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$RUNNER_TEMP/userland-parts.tgz" -out encrypted/a51-userland.cms scripts/a51-build-recipient.pem
+      - uses: actions/upload-artifact@v4
+        with:
+          name: A51-encrypted-iOS-boot-components
+          path: encrypted/a51-userland.cms
+          retention-days: 7
+          if-no-files-found: error
+  system-verification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify three raw APFS containers
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          source "$RUNNER_TEMP/venv/bin/activate"
+          pip install lzfse
+          bash scripts/a51-download-ipsw.sh "$RUNNER_TEMP/iphone-x-16.5.ipsw"
+          python3 scripts/a51-system-image.py --ipsw "$RUNNER_TEMP/iphone-x-16.5.ipsw" --output "$RUNNER_TEMP/darwin-system.img" --receipt system-receipt.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: A51-system-image-verification
+          path: system-receipt.json
+          if-no-files-found: error
