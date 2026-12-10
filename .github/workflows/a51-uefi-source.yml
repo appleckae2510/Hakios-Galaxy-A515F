@@ -1,0 +1,62 @@
+name: A51 UEFI source build (raw FD test)
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/a51-uefi-source.yml'
+permissions:
+  contents: read
+jobs:
+  uefi-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CLANGPDB_AARCH64_PREFIX: aarch64-linux-gnu-
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Mu-Silicium host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential mono-devel lld uuid-dev nasm gcc-aarch64-linux-gnu python3-venv gettext clang llvm curl git
+          df -h .
+      - name: Reconstruct pinned A51 UEFI sources
+        run: |
+          set -o pipefail
+          python3 scripts/a51-local-completion.py prepare-uefi 2>&1 | tee uefi-prepare.log
+      - name: Set up EDK2 Python tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/uefi-venv"
+          "$RUNNER_TEMP/uefi-venv/bin/python" -m pip install -r platform/Mu-Silicium/pip-requirements.txt
+          echo "$RUNNER_TEMP/uefi-venv/bin" >> "$GITHUB_PATH"
+      - name: Compile raw UEFI FD without fabricating a phone DTB
+        run: |
+          set -o pipefail
+          cd platform/Mu-Silicium
+          python3 - <<'PY'
+          from pathlib import Path
+          import tomllib
+          p=Path('Resources/Configs/a51.toml')
+          original=p.read_text()
+          data=tomllib.loads(original)
+          assert data['uefi_fd']['size']==0x200000
+          assert '[boot_image_kernel]' in original
+          raw=original.split('[boot_image_kernel]',1)[0]+'\n[payload]\ntype = "raw"\n'
+          assert 'boot_image' not in tomllib.loads(raw)
+          p.write_text(raw)
+          PY
+          python3 build_uefi.py -d a51 -r RELEASE 2>&1 | tee ../../uefi-build.log
+          fd=Build/a51Pkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd
+          test "$(stat -c %s "$fd")" = 2097152
+          rm -f BootShim/BootShim.elf BootShim/BootShim.bin
+          make -C BootShim REQUIRES_KERNEL_HEADER=1 FD_BASE=0xA0000000 FD_SIZE=0x200000 CFLAGS='--target=aarch64-linux-gnu -DPAYLOAD_BASE=0xC1000000'
+          test -s BootShim/BootShim.bin
+          sha256sum "$fd" BootShim/BootShim.bin > ../../uefi-checksums.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: A51-UEFI-source-build-evidence
+          path: |
+            uefi-prepare.log
+            uefi-build.log
+            uefi-checksums.txt
+          if-no-files-found: warn
