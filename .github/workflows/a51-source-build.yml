@@ -54,10 +54,12 @@ jobs:
       - name: Install host tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang-18 lld-18 llvm-18 flex bison m4 autoconf automake libtool pkg-config libtinfo6 libssl-dev zlib1g-dev xz-utils python3 rsync
+          sudo apt-get install -y build-essential clang-18 lld-18 llvm-18 flex bison m4 autoconf automake libtool pkg-config libtinfo6 libssl-dev zlib1g-dev uuid-dev libbsd-dev libncurses-dev xz-utils python3 rsync qemu-system-arm qemu-efi-aarch64
           mkdir -p "$RUNNER_TEMP/toolbin"
           ln -s "$(command -v clang-18)" "$RUNNER_TEMP/toolbin/clang"
           ln -s "$(command -v clang++-18)" "$RUNNER_TEMP/toolbin/clang++"
+          ln -s "$(command -v lld-link-18)" "$RUNNER_TEMP/toolbin/lld-link"
+          printf '#include <uuid/uuid.h>\n' | clang-18 -x c -fsyntax-only -
           echo "$RUNNER_TEMP/toolbin" >> "$GITHUB_PATH"
           echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
       - name: Fetch and verify exact R1 XNU patch
@@ -103,11 +105,15 @@ jobs:
         run: |
           cd platform
           make a51_defconfig
-          bash xnu-deps/setup.sh
+          bash xnu-deps/setup.sh --stage1
+          python3 tools/hakios-config.py kernel --tree xnu-src/xnu-8796.121.2
+          bash xnu-deps/setup.sh --stage2 || { cat xnu-deps/exporthdrs.log 2>/dev/null || true; exit 1; }
           make kernel JOBS=4
           test -s hakios-kernel
           mkdir -p ../out-kernel
           cp hakios-kernel ../out-kernel/
+          file hakios-kernel | tee ../out-kernel/file-type.txt
+          cp .config ../out-kernel/a51.config
           printf '%s\n' 'Experimental kernel, not a flashable boot image; no hardware validation.' > ../out-kernel/README.txt
           (cd ../out-kernel && sha256sum hakios-kernel > SHA256SUMS)
       - uses: actions/upload-artifact@v4
@@ -116,6 +122,20 @@ jobs:
           name: A51-XNU-kernel-NOT-FLASHABLE
           path: out-kernel/
           if-no-files-found: error
+      - name: Verify open kernel in QEMU (no iOS or phone hardware)
+        run: |
+          cd platform
+          make loader-open hello
+          python3 xnuloader/mkpayload.py -o qemu/payload.bin kernel=hakios-kernel ramdisk=userland/hello --cmdline 'a51audio=0 cpus=1 hello_wait=120'
+          set +e
+          QEMU_GIC=2 QEMU_CPU=cortex-a53 bash qemu/run.sh 90 > qemu/a51-open-serial.log 2>&1
+          rc=$?
+          set -e
+          cat qemu/a51-open-serial.log
+          test "$rc" -eq 124
+          grep -F 'Hello from user space on Darwin!' qemu/a51-open-serial.log
+          grep -F 'I am process 1, uid 0' qemu/a51-open-serial.log
+          if grep -F 'panic(cpu' qemu/a51-open-serial.log; then exit 1; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -123,4 +143,5 @@ jobs:
           path: |
             platform/xnu-build.log
             platform/xnu-deps/*.log
+            platform/qemu/a51-open-serial.log
           if-no-files-found: warn
