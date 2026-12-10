@@ -9,9 +9,36 @@ verify() {
     printf '%s  %s\n' "$hash" "$1" | sha256sum --check
 }
 mkdir -p "$(dirname "$out")"
-if [ -f "$out" ]; then verify "$out"; else
-  curl --fail --location --retry 4 --continue-at - --output "$out.part" "$url"
-  verify "$out.part"
-  mv "$out.part" "$out"
+if [ -f "$out" ]; then
+  verify "$out"
+else
+  expected=6165698198
+  part="$out.part"
+  # Separate curl processes resume from the actual current size on network errors.
+  for attempt in $(seq 1 16); do
+    size=0
+    [ ! -f "$part" ] || size=$(stat -c %s "$part")
+    if [ "$size" -eq "$expected" ]; then
+      if verify "$part"; then mv "$part" "$out"; break; fi
+      echo "Checksum failed; discarding corrupt partial archive." >&2
+      rm -f "$part"
+      size=0
+    elif [ "$size" -gt "$expected" ]; then
+      rm -f "$part"
+      size=0
+    fi
+    printf 'Download attempt %s/16, resume at %s bytes\n' "$attempt" "$size"
+    if curl --fail --location --connect-timeout 30 --speed-limit 32768 --speed-time 90 --limit-rate 80M --continue-at - --output "$part" "$url"; then
+      if verify "$part"; then mv "$part" "$out"; break; fi
+    else
+      rc=$?
+      echo "curl exit $rc; retaining partial download for resume." >&2
+      # Servers that reject range requests require a clean restart.
+      if [ "$rc" = 33 ]; then rm -f "$part"; fi
+    fi
+    sleep $((attempt < 5 ? attempt * 2 : 10))
+  done
+  test -f "$out" || { echo "IPSW download exhausted retries." >&2; exit 1; }
+  verify "$out"
 fi
 printf 'Verified IPSW: %s\n' "$out"
