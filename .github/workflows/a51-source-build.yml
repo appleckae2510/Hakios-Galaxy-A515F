@@ -141,6 +141,13 @@ jobs:
           cd platform
           make a51_defconfig
           bash xnu-deps/setup.sh --stage1
+          # The Linux xcrun shim searches its own host/bin and /usr/bin only.
+          # Ubuntu ships the Mach-O debug symbol tool under a versioned name.
+          dsymutil_path="$(command -v dsymutil-18)"
+          test -x "$dsymutil_path"
+          ln -sfn "$dsymutil_path" xnu-deps/host/bin/dsymutil
+          "$dsymutil_path" --version
+          (source ./xnu-env.sh; test -x "$(xcrun -sdk iphoneos -find dsymutil)")
           python3 tools/hakios-config.py kernel --tree xnu-src/xnu-8796.121.2
           bash xnu-deps/setup.sh --stage2 || { cat xnu-deps/exporthdrs.log 2>/dev/null || true; exit 1; }
           # The verified cumulative native patch already contains every required
@@ -151,7 +158,13 @@ jobs:
           native=xnu-src/xnu-8796.121.2/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837
           rm -f "$native" hakios-kernel
           set +e
-          bash xnu-build.sh -k -j4 2>&1 | tee xnu-build.log
+          dsym_flags=()
+          # Older Apple builds request --minimize; if absent in this LLVM
+          # version, generate a full dSYM instead of dropping the debug step.
+          if ! "$dsymutil_path" --help | grep -q -- '--minimize'; then
+            dsym_flags+=('DSYMUTIL_FLAGS=')
+          fi
+          bash xnu-build.sh -k -j4 "DSYMUTIL=$dsymutil_path" "${dsym_flags[@]}" 2>&1 | tee xnu-build.log
           status=${PIPESTATUS[0]}
           set -e
           if [ "$status" -ne 0 ]; then
