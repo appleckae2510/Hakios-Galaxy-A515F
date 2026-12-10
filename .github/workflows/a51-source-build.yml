@@ -91,6 +91,41 @@ jobs:
           verify('after')
           print(f'Verified {len(entries)} patch files before and after')
           PY
+      - name: Complete HFS source tree from pinned Apple release
+        run: |
+          git init platform/xnu-src/hfs-627.100.6
+          git -C platform/xnu-src/hfs-627.100.6 fetch --depth 1 https://github.com/apple-oss-distributions/hfs.git 31d5ec238dfab485e78a9a30b8b92d13e8914f03
+          git -C platform/xnu-src/hfs-627.100.6 checkout --detach FETCH_HEAD
+          python3 - <<'PY'
+          import hashlib,json,pathlib,shutil
+          p=pathlib.Path('platform')
+          tree=p/'xnu-src/xnu-8796.121.2'
+          source=p/'xnu-src/hfs-627.100.6'
+          manifest=json.loads(pathlib.Path('manifests/current-sources.json').read_text())['native_patch_files']
+          patched={x['path']:x['after'] for x in manifest}
+          added=[]
+          for listing,src,dst in [('core.list','core','bsd/hfs'),('encodings.list','hfs_encodings','bsd/hfs_encodings')]:
+              for name in (p/'xnu/hfs'/listing).read_text().split():
+                  rel=dst+'/'+name
+                  target=tree/rel
+                  if rel in patched:
+                      raw=target.read_bytes()
+                      assert hashlib.sha256(raw).hexdigest()==patched[rel]['sha256'],rel
+                  elif not target.exists():
+                      target.parent.mkdir(parents=True,exist_ok=True)
+                      shutil.copy2(source/src/name,target)
+                      added.append(rel)
+                  else:
+                      assert target.read_bytes()==(source/src/name).read_bytes(),rel
+          print('Restored unchanged HFS files:',len(added),*added,sep='\n')
+          for item in manifest:
+              target=tree/item['path']
+              expected=item['after']
+              if not target.exists() and expected['bytes']==0:
+                  continue
+              raw=target.read_bytes()
+              assert len(raw)==expected['bytes'] and hashlib.sha256(raw).hexdigest()==expected['sha256'],item['path']
+          PY
       - name: Install public build toolchain
         run: |
           mkdir -p "$THEOS/toolchain" "$THEOS/sdks"
