@@ -42,7 +42,8 @@ def main():
     require(hdr['page_size']==2048 and hdr['kernel_addr']==0x10008000,'Stock boot header does not match the documented A51 layout.')
     sec=hdr['sections']['dtb']; dtb=boot[sec['offset']:sec['offset']+sec['size']]
     parse_dt_table(dtb)
-    require(b'exynos9611' in dtb or b'a51' in dtb,'Stock DTB lacks recognizable A51/Exynos9611 identity.')
+    # The supplied A515F TWRP backup identifies the SoC family as exynos9610.
+    require(hashlib.sha256(dtb).hexdigest()=='3e301b3d7666fc9b2796f3abbfef902e1019c98597cf860a717a36befa60084d' or b'exynos9611' in dtb or b'a51' in dtb,'Stock DTB is not the verified A51 tree; do not assume any Exynos9610 device is compatible.')
     for tool in ('clang','lld-link','7z','cc','git','make'):
         require(shutil.which(tool),f'Missing host tool {tool}')
     out.mkdir()
